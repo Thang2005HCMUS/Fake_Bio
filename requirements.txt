@@ -1,0 +1,9 @@
+# Môi trường phát triển / Train / Eval đầy đủ (hỗ trợ GPU nếu cài PyTorch CUDA)
+numpy>=1.24.0
+scipy>=1.10.0
+librosa>=0.10.0
+scikit-learn>=1.3.0
+torch>=2.1.0
+s3prl>=0.4.15
+tqdm>=4.66.0
+pytest>=8.0.0

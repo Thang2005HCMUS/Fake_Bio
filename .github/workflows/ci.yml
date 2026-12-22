@@ -1,0 +1,54 @@
+name: Python Pipeline CI
+
+on:
+  push:
+    branches: ["main", "master","23122051-Dev"]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "config/**"
+      - "main.py"
+      - "requirements-ci.txt"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "config/**"
+      - "main.py"
+      - "requirements-ci.txt"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: "pip"
+
+      - name: Install dependencies (CPU only)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-ci.txt
+
+      - name: Syntax check
+        run: |
+          python -m compileall -q src tests main.py
+
+      - name: Run unit, shape, and smoke tests
+        run: |
+          pytest -v tests/
+
+      - name: Run CLI smoke check (train / eval / infer)
+        run: |
+          python main.py --config config/default.json --mode train
+          python main.py --config config/default.json --mode eval
+          python main.py --config config/default.json --mode infer --file_to_test sample.flac

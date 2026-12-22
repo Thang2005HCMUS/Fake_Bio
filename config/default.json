@@ -1,0 +1,68 @@
+{
+  "pipeline_kind": "default",
+  "dataset": {
+    "reader": {
+      "kind": "default",
+      "params": {
+        "dummy_len": 64000
+      }
+    },
+    "base_dir": "/path/to/SVDD2024",
+    "train_partition": "train",
+    "dev_partition": "dev",
+    "test_partition": "test"
+  },
+  "preprocessor": {
+    "kind": "default",
+    "params": {
+      "max_len": 64000
+    },
+    "train_mode": "train",
+    "eval_mode": "full"
+  },
+  "batching": {
+    "collator": {
+      "kind": "default",
+      "params": {}
+    },
+    "train_batch_size": 34,
+    "eval_batch_size": 1,
+    "num_workers": 12
+  },
+  "model": {
+    "ssl_frontend": {
+      "kind": "default",
+      "params": {
+        "n_layer": 25,
+        "out_dim": 1024
+      }
+    },
+    "backend": {
+      "kind": "default",
+      "params": {}
+    },
+    "wrapper": {
+      "kind": "default",
+      "params": {}
+    }
+  },
+  "loss": {
+    "kind": "default",
+    "params": {}
+  },
+  "evaluation": {
+    "metrics": {
+      "kind": "default",
+      "params": {}
+    }
+  },
+  "train": {
+    "epochs": 75,
+    "lr": 1e-6,
+    "min_lr": 1e-9,
+    "weight_decay": 1e-4,
+    "T_max": 5,
+    "seed": 42,
+    "log_dir": "logs"
+  }
+}
