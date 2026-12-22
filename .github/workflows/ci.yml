@@ -2,7 +2,7 @@ name: Python Pipeline CI
 
 on:
   push:
-    branches: ["**"]
+    branches: "**"
     paths:
       - "src/**"
       - "tests/**"
