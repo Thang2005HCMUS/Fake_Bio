@@ -21,8 +21,12 @@ class _FakeWandbRun:
     def __init__(self, init_kwargs: Dict[str, Any]) -> None:
         self.init_kwargs = init_kwargs
         self.logged: List[Tuple[Dict[str, Any], Optional[int]]] = []
+        self.defined_metrics: List[Tuple[str, Optional[str]]] = []
         self.summary: Dict[str, Any] = {}
         self.finished = False
+
+    def define_metric(self, name: str, step_metric: Optional[str] = None) -> None:
+        self.defined_metrics.append((name, step_metric))
 
     def log(self, data: Dict[str, Any], step: Optional[int] = None) -> None:
         self.logged.append((dict(data), step))
@@ -149,10 +153,15 @@ class TestWandbLogger(unittest.TestCase):
                 self.assertIn(sec, train_wb_config)
             logged_keys = {k for payload, _ in train_run.logged for k in payload.keys()}
             self.assertIn("train/step_loss", logged_keys)
+            self.assertIn("train/step_avg_loss", logged_keys)
             self.assertIn("train/loss", logged_keys)
             self.assertIn("val/loss", logged_keys)
             self.assertIn("val/eer", logged_keys)
             self.assertIn("best_val_eer", train_run.summary)
+            self.assertIn(("epoch", None), train_run.defined_metrics)
+            self.assertIn(("train/loss", "epoch"), train_run.defined_metrics)
+            self.assertIn(("val/*", "epoch"), train_run.defined_metrics)
+            self.assertIn(("train/step_*", "train/global_step"), train_run.defined_metrics)
 
             # 2. Eval CLI với --wandb
             cli_main(

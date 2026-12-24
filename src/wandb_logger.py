@@ -151,7 +151,20 @@ class WandbLogger:
             "reinit": True,
         }
         self.run = wandb.init(**init_kwargs)
+        self._define_default_metrics()
         return self.run
+
+    def _define_default_metrics(self) -> None:
+        """Tách riêng trục hoành biểu đồ theo `train/global_step` và theo `epoch` trên W&B."""
+        if self.run is None or not hasattr(self.run, "define_metric"):
+            return
+        self.run.define_metric("train/global_step")
+        self.run.define_metric("train/step_*", step_metric="train/global_step")
+        self.run.define_metric("epoch")
+        self.run.define_metric("train/lr", step_metric="epoch")
+        self.run.define_metric("train/loss", step_metric="epoch")
+        self.run.define_metric("train/eer", step_metric="epoch")
+        self.run.define_metric("val/*", step_metric="epoch")
 
     def log(self, metrics: Mapping[str, Any], step: Optional[int] = None) -> None:
         """Ghi một dict chỉ số theo bước hoặc theo epoch lên W&B."""

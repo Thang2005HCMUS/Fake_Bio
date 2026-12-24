@@ -324,22 +324,36 @@ class Nes2NetTrainer:
             n_steps += 1
             self._global_step += 1
 
-            if (
-                self.wandb_logger is not None
-                and self.wandb_logger.is_active
-                and (
-                    self._global_step % self.wandb_logger.config.log_every_n_steps == 0
-                    or step_idx == 0
+            log_interval = (
+                self.wandb_logger.config.log_every_n_steps
+                if self.wandb_logger is not None
+                else 50
+            )
+            should_log_step = (
+                step_idx == 0 or self._global_step % log_interval == 0
+            )
+            if should_log_step:
+                avg_loss = total_loss / n_steps
+                total_batches = (
+                    self.config.max_steps_per_epoch
+                    if self.config.max_steps_per_epoch is not None
+                    else len(train_loader)
                 )
-            ):
-                self.wandb_logger.log(
-                    {
-                        "train/step_loss": loss_val,
-                        "train/epoch": epoch,
-                        "train/global_step": self._global_step,
-                    },
-                    step=self._global_step,
+                print(
+                    f"[Epoch {epoch}/{self.config.epochs}] "
+                    f"step {step_idx + 1}/{total_batches} "
+                    f"(global_step={self._global_step}) "
+                    f"loss={loss_val:.6f} avg_loss={avg_loss:.6f}",
+                    flush=True,
                 )
+                if self.wandb_logger is not None and self.wandb_logger.is_active:
+                    self.wandb_logger.log(
+                        {
+                            "train/step_loss": loss_val,
+                            "train/step_avg_loss": avg_loss,
+                            "train/global_step": self._global_step,
+                        }
+                    )
 
         if n_steps == 0:
             raise ValueError("train_loader không sinh ra bất kỳ batch nào (0 steps).")
@@ -552,7 +566,7 @@ class Nes2NetTrainer:
                         if best_epoch is not None:
                             wb_epoch["val/best_eer"] = best_val_eer
                             wb_epoch["val/best_epoch"] = best_epoch
-                    self.wandb_logger.log(wb_epoch, step=self._global_step)
+                    self.wandb_logger.log(wb_epoch)
 
                 resume_payload = {
                     "epoch": epoch,
@@ -575,7 +589,8 @@ class Nes2NetTrainer:
                 )
                 print(
                     f"[Epoch {epoch}/{self.config.epochs}] lr={current_lr:.3e} "
-                    f"train_loss={train_stats['train_loss']:.6f}{val_msg}"
+                    f"train_loss={train_stats['train_loss']:.6f}{val_msg}",
+                    flush=True,
                 )
 
             if self.wandb_logger is not None and self.wandb_logger.is_active:

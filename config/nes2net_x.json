@@ -28,9 +28,9 @@
       "kind": "default",
       "params": {}
     },
-    "train_batch_size": 34,
+    "train_batch_size": 8,
     "eval_batch_size": 1,
-    "num_workers": 12
+    "num_workers": 4
   },
   "model": {
     "ssl_frontend": {
