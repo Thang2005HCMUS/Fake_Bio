@@ -57,13 +57,20 @@
     }
   },
   "loss": {
-    "kind": "default",
-    "params": {}
+    "kind": "binary_focal",
+    "params": {
+      "gamma": 2.0,
+      "alpha": 0.25,
+      "use_logits": true
+    }
   },
   "evaluation": {
     "metrics": {
-      "kind": "default",
-      "params": {}
+      "kind": "eer_mindcf",
+      "params": {
+        "prior": 0.5,
+        "cost_fn": 1.0
+      }
     }
   },
   "train": {
@@ -73,6 +80,16 @@
     "weight_decay": 1e-4,
     "T_max": 5,
     "seed": 42,
+    "ssl_freeze_epoch": -1,
+    "validate_schedule": "cosine_min",
     "log_dir": "logs"
+  },
+  "wandb": {
+    "enabled": false,
+    "project": "Nes2Net-CtrSVDD",
+    "entity": null,
+    "name": "WavLM-SEA-Nes2Net-X",
+    "mode": "online",
+    "log_every_n_steps": 10
   }
 }

@@ -64,5 +64,13 @@
     "T_max": 5,
     "seed": 42,
     "log_dir": "logs"
+  },
+  "wandb": {
+    "enabled": false,
+    "project": "Nes2Net-CtrSVDD",
+    "entity": null,
+    "name": "default-mock",
+    "mode": "online",
+    "log_every_n_steps": 10
   }
 }

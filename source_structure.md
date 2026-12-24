@@ -14,35 +14,40 @@ Final/
 ├── src/
 │   ├── __init__.py
 │   ├── pipeline.py               # Nes2NetPipeline (ABC), DefaultNes2NetPipeline, create_pipeline()
+│   ├── train.py                  # TrainConfig, Nes2NetTrainer (vòng lặp train/val, cosine LR, checkpoint/resume)
 │   ├── stage1_input/             # Stage 1: Đọc & resample file âm thanh
 │   │   ├── __init__.py
-│   │   └── audio_reader.py       # AudioReader (ABC), DefaultAudioReader, create_audio_reader()
+│   │   └── audio_reader.py       # AudioReader (ABC), DefaultAudioReader, LibrosaAudioReader, create_audio_reader()
 │   ├── stage2_preprocess/        # Stage 2: RawBoost + cắt/pad + chuyển Torch Tensor
 │   │   ├── __init__.py
-│   │   └── preprocessor.py       # AudioPreprocessor (ABC), DefaultAudioPreprocessor, create_preprocessor()
+│   │   └── preprocessor.py       # AudioPreprocessor (ABC), DefaultAudioPreprocessor, RawBoostPreprocessor, create_preprocessor()
 │   ├── stage3_batching/          # Stage 3: Gom batch + tạo soft label
 │   │   ├── __init__.py
 │   │   └── batch_collator.py     # BatchCollator (ABC), DefaultBatchCollator, create_collator()
-│   ├── stage4_model/             # Stage 4: Front-end (4a) + Back-end (4b) + End-to-End Model
+│   ├── stage4_model/             # Stage 4: Front-end (4a) + Back-end (4b) + End-to-End Model + Infer
 │   │   ├── __init__.py
-│   │   ├── ssl_frontend.py       # SSLFrontend (ABC), DefaultSSLFrontend, create_ssl_frontend()
-│   │   ├── nes2net_backend.py    # SEModule, ASTP, Bottle2neck, NestedRes2NetTDNN (ABC + Default + create_backend)
-│   │   └── nes2net_model.py      # WavLMNes2Net (ABC), DefaultWavLMNes2Net, create_model()
+│   │   ├── ssl_frontend.py       # SSLFrontend (ABC), DefaultSSLFrontend, WavLMSSLFrontend, create_ssl_frontend()
+│   │   ├── nes2net_backend.py    # SEModule, ASTP, Bottle2neck, NestedRes2NetTDNN (ABC + Default + Nes2Net/X/SeLU)
+│   │   ├── nes2net_model.py      # WavLMNes2Net (ABC), DefaultWavLMNes2Net, WavLMNes2NetModel, create_model()
+│   │   └── infer.py              # Suy luận & xuất file điểm <filename> <score>
 │   ├── stage5_loss/              # Stage 5: Hàm mất mát (Binary Focal Loss)
 │   │   ├── __init__.py
-│   │   └── focal_loss.py         # BinaryFocalLoss (ABC), DefaultBinaryFocalLoss, create_loss()
-│   └── stage6_evaluation/        # Stage 6: Tính metric đánh giá (EER, minDCF)
+│   │   └── focal_loss.py         # BinaryFocalLoss (ABC), DefaultBinaryFocalLoss, FocalLossBinary, create_loss()
+│   └── stage6_evaluation/        # Stage 6: Tính metric đánh giá (DET, EER, minDCF, TAR@FAR)
 │       ├── __init__.py
-│       └── metrics.py            # SpoofingMetrics (ABC), DefaultSpoofingMetrics, create_metrics()
+│       ├── metrics.py            # SpoofingMetrics (ABC), DefaultSpoofingMetrics, EERMinDCFMetrics, create_metrics()
+│       └── evaluate.py           # Chấm điểm & xuất báo cáo CtrSVDD (wo_acesinger, w_acesinger, A09..A13)
 ├── tests/
 │   ├── __init__.py
 │   ├── test_config.py            # Kiểm tra cấu trúc hợp lệ của các file config/*.json
-│   ├── test_stage1_input.py      # TestAudioReader
-│   ├── test_stage2_preprocess.py # TestAudioPreprocessor
+│   ├── test_stage1_input.py      # TestAudioReader, TestLibrosaAudioReader
+│   ├── test_stage2_preprocess.py # TestAudioPreprocessor, TestRawBoostPreprocessor
 │   ├── test_stage3_batching.py   # TestBatchCollator
 │   ├── test_stage4_model.py      # TestSSLFrontend, TestSEModule, TestASTP, TestBottle2neck, TestNestedRes2NetTDNN, TestWavLMNes2Net
-│   ├── test_stage5_loss.py       # TestBinaryFocalLoss
-│   ├── test_stage6_evaluation.py # TestSpoofingMetrics
+│   ├── test_stage4_infer_hm5.py  # TestWavLMSSLFrontend, TestInferenceModuleHM5
+│   ├── test_stage5_loss.py       # TestBinaryFocalLoss, TestFocalLossBinary
+│   ├── test_stage6_evaluation.py # TestSpoofingMetrics, TestEERMinDCFMetrics, TestCtrSVDDEvaluator
+│   ├── test_train.py             # TestTrainScheduleAndConfig, TestNes2NetTrainer
 │   └── test_smoke.py             # Smoke test toàn bộ pipeline (train step + backward + inference + eval)
 ├── .github/workflows/
 │   └── ci.yml                    # GitHub Actions CI chạy compile-check & pytest tự động

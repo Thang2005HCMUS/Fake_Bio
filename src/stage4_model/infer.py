@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import os
+import time
 import wave
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -27,6 +28,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from src.wandb_logger import WandbConfig, WandbLogger, collect_runtime_env_info
 from .nes2net_backend import create_backend
 from .nes2net_model import WavLMNes2Net, create_model
 from .ssl_frontend import create_ssl_frontend
@@ -395,11 +397,14 @@ def run_batch_inference(
     test_mode: str = "full",
     max_len: int = 64000,
     overwrite: bool = True,
+    wandb_logger: Optional[WandbLogger] = None,
+    threshold: Optional[float] = None,
 ) -> List[Tuple[str, float]]:
-    """Chấm điểm danh sách file âm thanh (`batch_size = 1`) và xuất file điểm cho HM4."""
+    """Chấm điểm danh sách file âm thanh (`batch_size = 1`), xuất file điểm cho HM4 và ghi log W&B nếu bật."""
     model.to(device)
     model.eval()
 
+    t0 = time.perf_counter()
     results: List[Tuple[str, float]] = []
     for path in audio_paths:
         file_id, score = score_audio_file(
@@ -411,9 +416,12 @@ def run_batch_inference(
             max_len=max_len,
         )
         results.append((file_id, score))
+    elapsed = time.perf_counter() - t0
 
     if output_scores is not None:
         write_score_file(results, output_path=output_scores, overwrite=overwrite)
+    if wandb_logger is not None and wandb_logger.is_active:
+        wandb_logger.log_inference_results(results, elapsed_sec=elapsed, threshold=threshold)
     return results
 
 
@@ -513,6 +521,30 @@ def build_argparser() -> argparse.ArgumentParser:
         default="auto",
         help="Thiết bị chạy (`auto`, `cpu`, `cuda`).",
     )
+    parser.add_argument(
+        "--wandb",
+        action="store_true",
+        help="Bật ghi log kết quả suy luận lên Weights & Biases.",
+    )
+    parser.add_argument(
+        "--wandb_project",
+        type=str,
+        default=None,
+        help="Ghi đè tên project trên Weights & Biases.",
+    )
+    parser.add_argument(
+        "--wandb_name",
+        type=str,
+        default=None,
+        help="Ghi đè tên run trên Weights & Biases.",
+    )
+    parser.add_argument(
+        "--wandb_mode",
+        type=str,
+        default=None,
+        choices=["online", "offline", "disabled"],
+        help="Chế độ chạy Weights & Biases (`online`, `offline`, `disabled`).",
+    )
     return parser
 
 
@@ -526,46 +558,83 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     with open(args.config, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
+    wb_cfg = WandbConfig.from_pipeline_config(cfg, default_job_type="infer")
+    if args.wandb:
+        wb_cfg.enabled = True
+    if args.wandb_project is not None:
+        wb_cfg.project = args.wandb_project
+    if args.wandb_name is not None:
+        wb_cfg.name = args.wandb_name
+    if args.wandb_mode is not None:
+        wb_cfg.mode = args.wandb_mode
+
     device = resolve_device(args.device)
     model = build_model_from_config(cfg).to(device)
 
-    if args.checkpoint is not None:
-        report = load_checkpoint_into_model(
+    with WandbLogger(config=wb_cfg) as wb_logger:
+        infer_setup_cfg: Dict[str, Any] = dict(cfg)
+        infer_setup_cfg["cli_args"] = {
+            "config_path": args.config,
+            "checkpoint": args.checkpoint,
+            "strict_checkpoint": args.strict_checkpoint,
+            "file_to_test": args.file_to_test,
+            "audio_dir": args.audio_dir,
+            "protocol_file": args.protocol_file,
+            "output_scores": args.output_scores,
+            "test_mode": args.test_mode,
+            "target_sr": args.target_sr,
+            "threshold": args.threshold,
+        }
+        infer_setup_cfg["runtime"] = collect_runtime_env_info(device)
+        if hasattr(model, "count_parameters"):
+            infer_setup_cfg["parameters"] = model.count_parameters(trainable_only=False)
+        wb_logger.start(run_config=infer_setup_cfg)
+
+        if args.checkpoint is not None:
+            report = load_checkpoint_into_model(
+                model=model,
+                checkpoint_path=args.checkpoint,
+                device=device,
+                strict=args.strict_checkpoint,
+            )
+            print(
+                f"[Checkpoint] matched={len(report['matched'])}, "
+                f"missing={len(report['missing'])}, "
+                f"unexpected={len(report['unexpected'])}, "
+                f"shape_mismatch={len(report['shape_mismatch'])}"
+            )
+            wb_logger.log_summary(
+                {
+                    "checkpoint/matched_keys": len(report["matched"]),
+                    "checkpoint/missing_keys": len(report["missing"]),
+                }
+            )
+
+        audio_paths = collect_audio_files(
+            file_to_test=args.file_to_test,
+            audio_dir=args.audio_dir,
+            protocol_file=args.protocol_file,
+        )
+        results = run_batch_inference(
             model=model,
-            checkpoint_path=args.checkpoint,
+            audio_paths=audio_paths,
             device=device,
-            strict=args.strict_checkpoint,
-        )
-        print(
-            f"[Checkpoint] matched={len(report['matched'])}, "
-            f"missing={len(report['missing'])}, "
-            f"unexpected={len(report['unexpected'])}, "
-            f"shape_mismatch={len(report['shape_mismatch'])}"
+            output_scores=args.output_scores,
+            target_sr=args.target_sr,
+            test_mode=args.test_mode,
+            wandb_logger=wb_logger,
+            threshold=args.threshold,
         )
 
-    audio_paths = collect_audio_files(
-        file_to_test=args.file_to_test,
-        audio_dir=args.audio_dir,
-        protocol_file=args.protocol_file,
-    )
-    results = run_batch_inference(
-        model=model,
-        audio_paths=audio_paths,
-        device=device,
-        output_scores=args.output_scores,
-        target_sr=args.target_sr,
-        test_mode=args.test_mode,
-    )
+        for file_id, score in results:
+            if args.threshold is not None:
+                verdict = "bona fide" if score >= args.threshold else "spoof"
+                print(f"{file_id} {score:.6f} -> {verdict} (threshold={args.threshold:.6f})")
+            else:
+                print(f"{file_id} {score:.6f}")
 
-    for file_id, score in results:
-        if args.threshold is not None:
-            verdict = "bona fide" if score >= args.threshold else "spoof"
-            print(f"{file_id} {score:.6f} -> {verdict} (threshold={args.threshold:.6f})")
-        else:
-            print(f"{file_id} {score:.6f}")
-
-    if args.output_scores is not None:
-        print(f"Đã xuất {len(results)} dòng điểm tới: {args.output_scores}")
+        if args.output_scores is not None:
+            print(f"Đã xuất {len(results)} dòng điểm tới: {args.output_scores}")
 
 
 if __name__ == "__main__":

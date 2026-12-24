@@ -23,7 +23,7 @@ class Nes2NetPipeline(ABC):
 
 
 class DefaultNes2NetPipeline(Nes2NetPipeline):
-    """Pipeline mặc định lắp ráp từ các factory của từng stage (mặc định dùng `Default...`)."""
+    """Pipeline lắp ráp từ các factory của từng stage (Stage 1 -> Stage 6)."""
 
     def __init__(
         self,
@@ -45,7 +45,22 @@ class DefaultNes2NetPipeline(Nes2NetPipeline):
         self.train_mode = train_mode
         self.eval_mode = eval_mode
 
-    def run_train_step(self, file_items: List[Tuple[str, int]]) -> torch.Tensor:
+    def forward_train_batch(
+        self,
+        x_batch: torch.Tensor,
+        soft_label: torch.Tensor,
+        ssl_freeze: bool = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Chạy forward qua Stage 4 (`model`) + Stage 5 (`criterion`) cho 1 batch tensor đã gom."""
+        pred = self.model(x_batch, ssl_freeze=ssl_freeze)  # (B, 1)
+        loss = self.criterion(pred, soft_label)  # ()
+        return pred, loss
+
+    def run_train_step(
+        self,
+        file_items: List[Tuple[str, int]],
+        ssl_freeze: bool = False,
+    ) -> torch.Tensor:
         samples: List[Tuple[torch.Tensor, int]] = []
         for file_path, label in file_items:
             x_raw, y = self.reader.load(file_path, label)  # (L_raw,), int
@@ -53,8 +68,10 @@ class DefaultNes2NetPipeline(Nes2NetPipeline):
             samples.append((x_inp, int(y if y is not None else 0)))
 
         x_batch, _, soft_label = self.collator.collate(samples)  # (B, 64000), (B, 1)
-        pred = self.model(x_batch)  # (B, 1)
-        loss = self.criterion(pred, soft_label)  # ()
+        device = next(self.model.parameters(), torch.empty(0)).device
+        x_batch = x_batch.to(device)
+        soft_label = soft_label.to(device)
+        _, loss = self.forward_train_batch(x_batch, soft_label, ssl_freeze=ssl_freeze)
         return loss
 
     def run_inference(self, file_path: str) -> float:
@@ -63,6 +80,8 @@ class DefaultNes2NetPipeline(Nes2NetPipeline):
             x_raw, _ = self.reader.load(file_path)  # (L_raw,)
             x_inp = self.preprocessor(x_raw, mode=self.eval_mode)  # (L_raw,) hoặc (64000,)
             x_eval, _, _ = self.collator.collate([(x_inp, 0)])  # (1, L)
+            device = next(self.model.parameters(), torch.empty(0)).device
+            x_eval = x_eval.to(device)
             pred = self.model(x_eval)  # (1, 1)
             return float(pred.item())
 

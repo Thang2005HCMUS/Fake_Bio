@@ -1,18 +1,36 @@
 import argparse
 import json
 import os
-from typing import Any, Dict, List
+import time
+from typing import Any, Dict, List, Optional, Sequence
 
+import numpy as np
 import torch
 import torch.nn as nn
 
+from src.data.protocol import load_protocol
 from src.pipeline import Nes2NetPipeline, create_pipeline
 from src.stage1_input import create_audio_reader
 from src.stage2_preprocess import create_preprocessor
 from src.stage3_batching import create_collator
-from src.stage4_model import create_backend, create_model, create_ssl_frontend
+from src.stage4_model import (
+    create_backend,
+    create_model,
+    create_ssl_frontend,
+    load_checkpoint_into_model,
+    run_batch_inference,
+)
+from src.stage4_model.infer import collect_audio_files, resolve_device
 from src.stage5_loss import create_loss
-from src.stage6_evaluation import create_metrics
+from src.stage6_evaluation import (
+    EERMinDCFMetrics,
+    create_metrics,
+    evaluate_ctrsvdd_scores,
+    format_ctrsvdd_report,
+    read_score_file,
+)
+from src.train import Nes2NetTrainer, TrainConfig
+from src.wandb_logger import WandbConfig, WandbLogger, collect_runtime_env_info
 
 
 class _LightweightSSLBackbone(nn.Module):
@@ -117,7 +135,28 @@ def build_pipeline_from_config(
     )
 
 
-def main() -> None:
+def _build_wandb_logger_from_cli(
+    cfg: Dict[str, Any],
+    args: argparse.Namespace,
+    wandb_module: Optional[Any] = None,
+) -> WandbLogger:
+    wb_cfg = WandbConfig.from_pipeline_config(cfg, default_job_type=args.mode)
+    if args.wandb:
+        wb_cfg.enabled = True
+    if args.wandb_project is not None:
+        wb_cfg.project = args.wandb_project
+    if args.wandb_name is not None:
+        wb_cfg.name = args.wandb_name
+    if args.wandb_mode is not None:
+        wb_cfg.mode = args.wandb_mode
+    return WandbLogger(config=wb_cfg, wandb_module=wandb_module)
+
+
+def main(
+    argv: Optional[Sequence[str]] = None,
+    *,
+    wandb_module: Optional[Any] = None,
+) -> None:
     parser = argparse.ArgumentParser(description="Nes2Net Modular Pipeline Entrypoint")
     parser.add_argument(
         "--config",
@@ -133,6 +172,66 @@ def main() -> None:
         help="Chế độ chạy pipeline",
     )
     parser.add_argument(
+        "--base_dir",
+        type=str,
+        default=None,
+        help="Ghi đè đường dẫn thư mục dataset CtrSVDD (chứa train.txt, dev.txt, test.txt, *_set/)",
+    )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=None,
+        help="Ghi đè số epoch huấn luyện khi chạy --mode train",
+    )
+    parser.add_argument(
+        "--num_workers",
+        type=int,
+        default=None,
+        help="Ghi đè số worker DataLoader khi chạy --mode train",
+    )
+    parser.add_argument(
+        "--log_dir",
+        type=str,
+        default=None,
+        help="Ghi đè thư mục lưu log & checkpoint khi chạy --mode train",
+    )
+    parser.add_argument(
+        "--resume",
+        type=str,
+        default=None,
+        help="Đường dẫn newest_checkpoint_for_resume.pth để tiếp tục huấn luyện",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=str,
+        default=None,
+        help="Đường dẫn checkpoint model (.pt) khi chạy --mode eval hoặc --mode infer",
+    )
+    parser.add_argument(
+        "--scores_file",
+        type=str,
+        default=None,
+        help="Đường dẫn file điểm có sẵn (<filename> <score>) để chấm EER/minDCF ở --mode eval",
+    )
+    parser.add_argument(
+        "--labels_file",
+        type=str,
+        default=None,
+        help="Đường dẫn file nhãn CtrSVDD 6 cột khi chạy --mode eval",
+    )
+    parser.add_argument(
+        "--output_scores",
+        type=str,
+        default=None,
+        help="Đường dẫn xuất file điểm (<filename> <score>) khi chạy --mode eval trên dataset",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        help="Thiết bị chạy (`auto`, `cpu`, `cuda`, `cuda:0`)",
+    )
+    parser.add_argument(
         "--file_to_test",
         type=str,
         default="sample.flac",
@@ -143,32 +242,179 @@ def main() -> None:
         action="store_true",
         help="Dùng backbone SSL giả lập nhẹ trên CPU/CI thay vì tải checkpoint WavLM 1.2GB",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--wandb",
+        action="store_true",
+        help="Bật ghi log Huấn luyện / Đánh giá / Suy luận lên Weights & Biases",
+    )
+    parser.add_argument(
+        "--wandb_project",
+        type=str,
+        default=None,
+        help="Ghi đè tên project trên Weights & Biases",
+    )
+    parser.add_argument(
+        "--wandb_name",
+        type=str,
+        default=None,
+        help="Ghi đè tên run trên Weights & Biases",
+    )
+    parser.add_argument(
+        "--wandb_mode",
+        type=str,
+        default=None,
+        choices=["online", "offline", "disabled"],
+        help="Chế độ chạy Weights & Biases (`online`, `offline`, `disabled`)",
+    )
+    args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
     pipeline = build_pipeline_from_config(cfg, dummy_ssl_backbone=args.dummy_ssl_backbone)
+    wb_logger = _build_wandb_logger_from_cli(cfg, args, wandb_module=wandb_module)
 
+    dataset_base_dir = args.base_dir or cfg.get("dataset", {}).get("base_dir")
+    has_real_dataset = bool(
+        dataset_base_dir
+        and os.path.isdir(dataset_base_dir)
+        and os.path.isfile(
+            os.path.join(
+                dataset_base_dir,
+                f"{cfg.get('dataset', {}).get('train_partition', 'train')}.txt",
+            )
+        )
+    )
     has_real_test_file = os.path.isfile(args.file_to_test)
 
     if args.mode == "train":
-        pos_path = args.file_to_test if has_real_test_file else "sample_bonafide.flac"
-        neg_path = args.file_to_test if has_real_test_file else "sample_spoof.flac"
-        dummy_batch = [(pos_path, 1), (neg_path, 0)]
-        loss = pipeline.run_train_step(dummy_batch)
-        loss.backward()
-        print(f"[Train step] config={args.config} loss = {loss.item():.6f}")
-    elif args.mode == "eval":
-        import numpy as np
+        if has_real_dataset:
+            train_cfg = TrainConfig.from_pipeline_config(cfg)
+            if args.epochs is not None:
+                train_cfg.epochs = args.epochs
+            if args.num_workers is not None:
+                train_cfg.num_workers = args.num_workers
+            if args.log_dir is not None:
+                train_cfg.log_dir = args.log_dir
+            if args.resume is not None:
+                train_cfg.resume_checkpoint_path = args.resume
+            if args.device is not None:
+                train_cfg.device = args.device
 
-        pos_path = args.file_to_test if has_real_test_file else "bonafide.flac"
-        neg_path = args.file_to_test if has_real_test_file else "spoof.flac"
-        pos_scores = np.array([pipeline.run_inference(pos_path)], dtype=np.float32)
-        neg_scores = np.array([pipeline.run_inference(neg_path)], dtype=np.float32)
-        eer, mindcf = pipeline.metrics.evaluate(pos_scores, neg_scores)
-        print(f"[Eval] config={args.config} EER = {eer:.6f}, minDCF = {mindcf:.6f}")
+            trainer = Nes2NetTrainer(
+                pipeline=pipeline,
+                config=train_cfg,
+                wandb_logger=wb_logger,
+                pipeline_config=cfg,
+            )
+            summary = trainer.fit(base_dir=dataset_base_dir)
+            print(
+                f"[Train done] run_dir={summary['run_dir']} "
+                f"best_epoch={summary['best_epoch']} best_val_eer={summary['best_val_eer']}"
+            )
+        else:
+            with wb_logger:
+                smoke_cfg = dict(cfg)
+                smoke_cfg["cli_args"] = vars(args)
+                smoke_cfg["runtime"] = collect_runtime_env_info()
+                wb_logger.start(run_config=smoke_cfg)
+                pos_path = args.file_to_test if has_real_test_file else "sample_bonafide.flac"
+                neg_path = args.file_to_test if has_real_test_file else "sample_spoof.flac"
+                dummy_batch = [(pos_path, 1), (neg_path, 0)]
+                loss = pipeline.run_train_step(dummy_batch)
+                loss.backward()
+                wb_logger.log({"train/smoke_loss": float(loss.item())}, step=1)
+                print(f"[Train step] config={args.config} loss = {loss.item():.6f}")
+
+    elif args.mode == "eval":
+        device = resolve_device(args.device or "auto")
+        if args.checkpoint is not None:
+            load_checkpoint_into_model(pipeline.model, args.checkpoint, device=device)
+
+        with wb_logger:
+            eval_setup_cfg = dict(cfg)
+            eval_setup_cfg["cli_args"] = vars(args)
+            eval_setup_cfg["runtime"] = collect_runtime_env_info(device)
+            if hasattr(pipeline.model, "count_parameters"):
+                eval_setup_cfg["parameters"] = pipeline.model.count_parameters(
+                    trainable_only=False
+                )
+            wb_logger.start(run_config=eval_setup_cfg)
+
+            # Trường hợp 1: chấm trực tiếp từ file điểm có sẵn + file nhãn
+            if args.scores_file is not None and args.labels_file is not None:
+                scores = read_score_file(args.scores_file)
+                records = load_protocol(args.labels_file)
+                evaluator = (
+                    pipeline.metrics
+                    if isinstance(pipeline.metrics, EERMinDCFMetrics)
+                    else EERMinDCFMetrics()
+                )
+                report = evaluate_ctrsvdd_scores(scores=scores, records=records, metrics=evaluator)
+                wb_logger.log_ctrsvdd_eval_report(report)
+                print(format_ctrsvdd_report(report))
+                return
+
+            # Trường hợp 2: chạy suy luận toàn tập test/dev trong base_dir rồi tính EER & minDCF
+            test_part = cfg.get("dataset", {}).get("test_partition", "test")
+            eval_labels = args.labels_file or (
+                os.path.join(dataset_base_dir, f"{test_part}.txt") if dataset_base_dir else None
+            )
+            eval_audio_dir = (
+                os.path.join(dataset_base_dir, f"{test_part}_set")
+                if dataset_base_dir and os.path.isdir(os.path.join(dataset_base_dir, f"{test_part}_set"))
+                else dataset_base_dir
+            )
+            if eval_labels and os.path.isfile(eval_labels) and eval_audio_dir and os.path.isdir(eval_audio_dir):
+                audio_paths = collect_audio_files(audio_dir=eval_audio_dir, protocol_file=eval_labels)
+                results = run_batch_inference(
+                    model=pipeline.model,
+                    audio_paths=audio_paths,
+                    device=device,
+                    output_scores=args.output_scores,
+                    test_mode=cfg.get("preprocessor", {}).get("eval_mode", "full"),
+                    wandb_logger=wb_logger,
+                )
+                score_map = dict(results)
+                records = load_protocol(eval_labels)
+                evaluator = (
+                    pipeline.metrics
+                    if isinstance(pipeline.metrics, EERMinDCFMetrics)
+                    else EERMinDCFMetrics()
+                )
+                report = evaluate_ctrsvdd_scores(scores=score_map, records=records, metrics=evaluator)
+                wb_logger.log_ctrsvdd_eval_report(report)
+                print(format_ctrsvdd_report(report))
+                return
+
+            # Trường hợp 3: smoke eval nhanh
+            pos_path = args.file_to_test if has_real_test_file else "bonafide.flac"
+            neg_path = args.file_to_test if has_real_test_file else "spoof.flac"
+            pos_scores = np.array([pipeline.run_inference(pos_path)], dtype=np.float32)
+            neg_scores = np.array([pipeline.run_inference(neg_path)], dtype=np.float32)
+            eer, mindcf = pipeline.metrics.evaluate(pos_scores, neg_scores)
+            wb_logger.log({"eval/eer": eer, "eval/mindcf": mindcf})
+            print(f"[Eval] config={args.config} EER = {eer:.6f}, minDCF = {mindcf:.6f}")
+
     elif args.mode == "infer":
-        score = pipeline.run_inference(args.file_to_test)
-        print(f"[Infer] config={args.config} {args.file_to_test} -> score = {score:.6f}")
+        device = resolve_device(args.device or "auto")
+        pipeline.model.to(device)
+        if args.checkpoint is not None:
+            load_checkpoint_into_model(pipeline.model, args.checkpoint, device=device)
+
+        with wb_logger:
+            infer_setup_cfg = dict(cfg)
+            infer_setup_cfg["cli_args"] = vars(args)
+            infer_setup_cfg["runtime"] = collect_runtime_env_info(device)
+            if hasattr(pipeline.model, "count_parameters"):
+                infer_setup_cfg["parameters"] = pipeline.model.count_parameters(
+                    trainable_only=False
+                )
+            wb_logger.start(run_config=infer_setup_cfg)
+            t0 = time.perf_counter()
+            score = pipeline.run_inference(args.file_to_test)
+            elapsed = time.perf_counter() - t0
+            file_id = os.path.splitext(os.path.basename(args.file_to_test))[0]
+            wb_logger.log_inference_results([(file_id, score)], elapsed_sec=elapsed)
+            print(f"[Infer] config={args.config} {args.file_to_test} -> score = {score:.6f}")
 
 
 if __name__ == "__main__":
