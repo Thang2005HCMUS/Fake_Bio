@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Optional, Tuple
+from typing import List, Literal, Optional, Tuple
 import torch
 
 from src.stage1_input import AudioReader, create_audio_reader
@@ -33,6 +33,8 @@ class DefaultNes2NetPipeline(Nes2NetPipeline):
         model: Optional[WavLMNes2Net] = None,
         criterion: Optional[BinaryFocalLoss] = None,
         metrics: Optional[SpoofingMetrics] = None,
+        train_mode: Literal["train", "4s", "full"] = "train",
+        eval_mode: Literal["train", "4s", "full"] = "full",
     ) -> None:
         self.reader = reader or create_audio_reader("default")
         self.preprocessor = preprocessor or create_preprocessor("default")
@@ -40,12 +42,14 @@ class DefaultNes2NetPipeline(Nes2NetPipeline):
         self.model = model or create_model("default")
         self.criterion = criterion or create_loss("default")
         self.metrics = metrics or create_metrics("default")
+        self.train_mode = train_mode
+        self.eval_mode = eval_mode
 
     def run_train_step(self, file_items: List[Tuple[str, int]]) -> torch.Tensor:
         samples: List[Tuple[torch.Tensor, int]] = []
         for file_path, label in file_items:
             x_raw, y = self.reader.load(file_path, label)  # (L_raw,), int
-            x_inp = self.preprocessor(x_raw, mode="train")  # (64000,)
+            x_inp = self.preprocessor(x_raw, mode=self.train_mode)  # (64000,)
             samples.append((x_inp, int(y if y is not None else 0)))
 
         x_batch, _, soft_label = self.collator.collate(samples)  # (B, 64000), (B, 1)
@@ -57,8 +61,8 @@ class DefaultNes2NetPipeline(Nes2NetPipeline):
         self.model.eval()
         with torch.no_grad():
             x_raw, _ = self.reader.load(file_path)  # (L_raw,)
-            x_inp = self.preprocessor(x_raw, mode="full")  # (L_raw,)
-            x_eval, _, _ = self.collator.collate([(x_inp, 0)])  # (1, L_raw)
+            x_inp = self.preprocessor(x_raw, mode=self.eval_mode)  # (L_raw,) hoặc (64000,)
+            x_eval, _, _ = self.collator.collate([(x_inp, 0)])  # (1, L)
             pred = self.model(x_eval)  # (1, 1)
             return float(pred.item())
 

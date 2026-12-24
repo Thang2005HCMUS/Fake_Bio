@@ -1,0 +1,89 @@
+name: Build LaTeX (TinyTeX + SyncTeX)
+
+on:
+  push:
+    branches: [ "**"]
+    paths:
+      - "Report/Seminar2/**"
+      - ".github/workflows/latex-tinytex-synctex-seminar2.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache TinyTeX
+        id: cache-tinytex
+        uses: actions/cache@v4
+        with:
+          path: ~/.TinyTeX
+          key: tinytex-${{ runner.os }}-${{ hashFiles('.github/workflows/latex-tinytex-synctex-seminar2.yml') }}
+          restore-keys: |
+            tinytex-${{ runner.os }}-
+
+      - name: Install TinyTeX (if not cached)
+        run: |
+          if [ ! -d "$HOME/.TinyTeX/bin/x86_64-linux" ]; then
+            wget -qO- "https://yihui.org/tinytex/install-bin-unix.sh" | sh
+          fi
+          echo "$HOME/.TinyTeX/bin/x86_64-linux" >> "$GITHUB_PATH"
+
+      - name: Compile LaTeX Document with SyncTeX
+        working-directory: Report/Seminar2
+        run: |
+          if [ "${{ steps.cache-tinytex.outputs.cache-hit }}" != "true" ]; then
+            tlmgr option repository https://mirror.ctan.org/systems/texlive/tlnet
+            if ! command -v latexmk >/dev/null 2>&1; then
+              tlmgr install latexmk
+            fi
+            tlmgr install \
+              babel-vietnamese babel-english vntex \
+              amsmath mathtools \
+              booktabs tools multirow xcolor colortbl float listings \
+              pgf algorithm2e ifoddpage relsize \
+              hyperref titlesec fancyhdr lastpage cite tocbibind ieeetran bibtex \
+              enumitem caption mdframed needspace zref \
+              collection-fontsrecommended || true
+          fi
+
+          for attempt in 1 2 3 4 5; do
+            if latexmk -pdf -synctex=1 -file-line-error -halt-on-error -interaction=nonstopmode main.tex; then
+              exit 0
+            fi
+
+            missing=$(grep -oE "File \`[^']+'" main.log | sed -E "s/File \`([^']+)'/\1/" | head -n 5 || true)
+            if [ -z "$missing" ]; then
+              echo "Compilation failed without a missing-file error."
+              tail -n 60 main.log
+              exit 1
+            fi
+
+            installed_any=0
+            for f in $missing; do
+              pkg=$(tlmgr search --global --file "/$f" 2>/dev/null | sed -n 's/:$//p' | head -n 1 || true)
+              if [ -n "$pkg" ]; then
+                echo "Installing missing package '$pkg' for '$f'..."
+                tlmgr install "$pkg" && installed_any=1
+              fi
+            done
+
+            if [ "$installed_any" -eq 0 ]; then
+              echo "Could not resolve missing files: $missing"
+              tail -n 60 main.log
+              exit 1
+            fi
+          done
+
+          echo "Exceeded auto-install attempts."
+          exit 1
+
+      - name: Upload PDF & SyncTeX Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-latex-pdf-synctex
+          path: |
+            Report/Seminar2/main.pdf
+            Report/Seminar2/main.synctex.gz

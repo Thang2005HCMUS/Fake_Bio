@@ -1,0 +1,14 @@
+{
+  "project_name": "biometrics_latex",
+  "repo": "Thang2005HCMUS/Biometrics_Project",
+  "branch": "23122051-Dev",
+  "src_dir": "Report/Seminar2",
+  "root_file": "main.tex",
+  "workflow": ".github/workflows/latex-tinytex-synctex-seminar2.yml",
+  "artifact": "test-latex-pdf-synctex",
+  "out_dir": "/dev/shm/biometrics_latex_tmp",
+  "symlink_dir": "ram_tmp",
+  "ram": true,
+  "synctex": true,
+  "interval_sec": 10
+}

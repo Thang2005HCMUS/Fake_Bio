@@ -1,0 +1,18 @@
+thế này đi , để cho tiện , chúng ta phân tích pipeline trước 
+chúng ta biết có các bước là 
+đọc input -> preprocess -> model -> loss 
+input có dạng X 
+preprocess nhận input dạng X và trả về dạng Y 
+model nhận input dạng Y và trả về dạng Z 
+loss nhận input dạng Z và trả về dạng T 
+ngoài ra còn 1 số bước khác 
+trước tiên bạn clone cái github của paper về, phân tích code trong đó
+ r sau đó tìm những stage có trong pipeline 
+ ở mỗi stage 
+ bạn trình bày rõ cấu trúc của input, output 
+ vd ở stage X đầu vào có dạng m hàng n cột thì bạn ghi rõ input = np.ones(m,n) hoặc torch tensor 
+ bạn có thể dùng np.zeros ,... np.one , torch...v.v miễn sao nó ra đúng định dạng 
+ tương tự output , nếu kiểu đầu vào đầu ra có kích thước cố định thì ghi rõ số luôn 
+ vd 4 hàng 3 cột thì ghi np.ones(4,3) , còn kiểu kích thước động thì nhớ khai báo 2 biến vd x,y = none để biết là động 
+ bạn có thể tận dụng lại biến của stage trước , nếu nó phụ thuộc vào kích thuowsc đầu ra stage trước 
+bạn trình bày nó trong pipeline.md 

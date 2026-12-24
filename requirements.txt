@@ -7,3 +7,5 @@ torch>=2.1.0
 s3prl>=0.4.15
 tqdm>=4.66.0
 pytest>=8.0.0
+torchaudio>=2.1.0
+soundfile>=0.12.1

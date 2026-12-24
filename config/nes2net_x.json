@@ -52,25 +52,18 @@
       }
     },
     "wrapper": {
-      "kind": "default",
+      "kind": "wavlm_nes2net",
       "params": {}
     }
   },
   "loss": {
-    "kind": "binary_focal",
-    "params": {
-      "gamma": 2.0,
-      "alpha": 0.25,
-      "use_logits": true
-    }
+    "kind": "default",
+    "params": {}
   },
   "evaluation": {
     "metrics": {
-      "kind": "eer_mindcf",
-      "params": {
-        "prior": 0.5,
-        "cost_fn": 1.0
-      }
+      "kind": "default",
+      "params": {}
     }
   },
   "train": {

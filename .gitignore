@@ -5,3 +5,30 @@ out/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Audio data (never commit raw biometric audio)
+*.flac
+*.wav
+*.mp3
+*.ogg
+*.m4a
+data/raw/
+datasets/
+
+# Model checkpoints & weights
+*.pth
+*.pt
+*.ckpt
+*.bin
+*.safetensors
+logs/
+
+# Credentials & local secrets
+.env
+.env.*
+kaggle.json
+*.key
+*.pem

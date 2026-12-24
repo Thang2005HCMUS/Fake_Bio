@@ -2,7 +2,7 @@ name: Python Pipeline CI
 
 on:
   push:
-    branches: "**"
+    branches: ["**"]
     paths:
       - "src/**"
       - "tests/**"
@@ -47,8 +47,30 @@ jobs:
         run: |
           pytest -v tests/
 
-      - name: Run CLI smoke check (train / eval / infer)
+      - name: Run CLI smoke check across configs (default, nes2net, nes2net_x, nes2net_x_selu)
         run: |
+          python - <<'PY'
+          import math, struct, wave
+          sr, n = 16000, 16000
+          with wave.open("/tmp/ci_smoke.wav", "wb") as wf:
+              wf.setnchannels(1)
+              wf.setsampwidth(2)
+              wf.setframerate(sr)
+              samples = [int(0.3 * 32767 * math.sin(2 * math.pi * 440 * i / sr)) for i in range(n)]
+              wf.writeframes(struct.pack("<" + "h" * n, *samples))
+          PY
+
+          # 1. Mock config (default.json)
           python main.py --config config/default.json --mode train
           python main.py --config config/default.json --mode eval
-          python main.py --config config/default.json --mode infer --file_to_test sample.flac
+          python main.py --config config/default.json --mode infer --file_to_test /tmp/ci_smoke.wav
+
+          # 2. Real model configs (Librosa + RawBoost + WavLMSSLFrontend + Nes2Net / Nes2Net-X / Nes2Net-X-SeLU)
+          for cfg in config/nes2net.json config/nes2net_x.json config/nes2net_x_selu.json; do
+            python main.py --config "$cfg" --dummy_ssl_backbone --file_to_test /tmp/ci_smoke.wav --mode train
+            python main.py --config "$cfg" --dummy_ssl_backbone --file_to_test /tmp/ci_smoke.wav --mode eval
+            python main.py --config "$cfg" --dummy_ssl_backbone --file_to_test /tmp/ci_smoke.wav --mode infer
+          done
+
+          # 3. Dedicated Stage 4 inference CLI (HM5 infer.py)
+          python -m src.stage4_model.infer --config config/default.json --file_to_test /tmp/ci_smoke.wav --output_scores /tmp/ci_scores.txt --device cpu
